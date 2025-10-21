@@ -1,0 +1,154 @@
+#!/bin/bash
+
+DEFAULT_SERVER_IP="192.168.0.40"
+
+LINES_TO_OMIT=1
+SEPARATOR=""
+
+UPLOAD=""
+DOWNLOAD=""
+JITTER=""
+PACKET_LOSS=""
+PING_AVG=""
+
+set_separator() {
+    local TERM_WIDTH
+    if [ -n "$COLUMNS" ]; then
+        TERM_WIDTH=$COLUMNS
+    else
+        TERM_WIDTH=$(tput cols 2>/dev/null)
+        if [ $? -ne 0 ] || [ -z "$TERM_WIDTH" ]; then
+            TERM_WIDTH=80
+        fi
+    fi
+    SEPARATOR=$(printf '%*s' "$((TERM_WIDTH))" | tr ' ' '-')
+}
+set_separator
+
+extract_value() {
+    echo "$1" | grep -o "\"$2\":[^,]*" | head -n 1 | awk -F ':' '{print $2}' | tr -d ' '\"
+}
+
+echo ""
+read -r -p "Enter server IP where \"iperf3 -s\" is running (Press enter to $DEFAULT_SERVER_IP): " SERVER_IP
+echo ""
+
+if [ -z "$SERVER_IP" ]; then
+    SERVER_IP=$DEFAULT_SERVER_IP
+fi
+
+echo "$SEPARATOR"
+echo ""
+echo "1/4: PING"
+echo "Command: ping -c 4 $SERVER_IP"
+
+PING_OUTPUT=$(ping -c 4 "$SERVER_IP" 2>&1)
+PING_STATUS=$?
+
+if [ "$PING_STATUS" -ne 0 ]; then
+    echo ""
+    echo "ERROR: Cannot reach the IP $SERVER_IP."
+    echo "Please verify that the IP is correct and that the server PC is active and accessible."
+    echo ""
+    echo "$SEPARATOR"
+    echo ""
+    exit 1
+fi
+
+PING_AVG=$(echo "$PING_OUTPUT" | grep 'avg' | awk -F '/' '{print $5}')
+
+timeout 3 iperf3 -c "$SERVER_IP" -t 1 --json 2>/dev/null >/dev/null
+IPERF3_PRECHECK_STATUS=$?
+
+if [ "$IPERF3_PRECHECK_STATUS" -ne 0 ]; then
+    echo ""
+    echo "🛑 FATAL ERROR: The 'iperf3 -s' service is not listening on $SERVER_IP."
+    echo "Make sure 'iperf3 -s' is running on the server and that port 5201 is not blocked by a firewall."
+    echo ""
+    echo "$SEPARATOR"
+    echo ""
+    exit 1
+fi
+
+echo ""
+echo "$SEPARATOR"
+echo ""
+echo "2/4: UPLOAD SPEED (CLIENT -> SERVER) [TCP]"
+echo "Command: iperf3 -c $SERVER_IP"
+echo ""
+FULL_OUTPUT_UPLOAD=$(iperf3 -c "$SERVER_IP" 2>&1 | head -n -"$LINES_TO_OMIT" | tee /dev/tty)
+IPERF3_UPLOAD_STATUS=$?
+
+if [ "$IPERF3_UPLOAD_STATUS" -ne 0 ]; then
+    echo ""
+    echo "🛑 ERROR: The TCP Upload test failed unexpectedly."
+    echo ""
+    echo "$SEPARATOR"
+    echo ""
+    exit 1
+fi
+
+RESULT_UPLOAD=$(echo "$FULL_OUTPUT_UPLOAD" | grep 'sender' | tail -n 1)
+
+UPLOAD=$(echo "$RESULT_UPLOAD" | awk '{print $(NF-3)}')
+UPLOAD_UNIT=$(echo "$RESULT_UPLOAD" | awk '{print $(NF-2)}')
+UPLOAD="${UPLOAD} ${UPLOAD_UNIT}"
+
+echo "$SEPARATOR"
+echo ""
+echo "3/4: DOWNLOAD SPEED (CLIENT <- SERVER) [TCP]"
+echo "Command: iperf3 -c $SERVER_IP -R"
+echo ""
+FULL_OUTPUT_DOWNLOAD=$(iperf3 -c "$SERVER_IP" -R 2>&1 | head -n -"$LINES_TO_OMIT" | tee /dev/tty)
+IPERF3_DOWNLOAD_STATUS=$?
+
+if [ "$IPERF3_DOWNLOAD_STATUS" -ne 0 ]; then
+    echo ""
+    echo "🛑 ERROR: The TCP Download test failed."
+    echo ""
+    echo "$SEPARATOR"
+    echo ""
+    exit 1
+fi
+
+RESULT_DOWNLOAD=$(echo "$FULL_OUTPUT_DOWNLOAD" | grep 'receiver' | tail -n 1)
+
+DOWNLOAD=$(echo "$RESULT_DOWNLOAD" | awk '{print $(NF-2)}')
+DOWNLOAD_UNIT=$(echo "$RESULT_DOWNLOAD" | awk '{print $(NF-1)}')
+DOWNLOAD="${DOWNLOAD} ${DOWNLOAD_UNIT}"
+
+echo "$SEPARATOR"
+echo ""
+echo "4/4: Jitter & Packet Loss [UDP]"
+echo "Command: iperf3 -c $SERVER_IP -u -b 100M"
+echo ""
+FULL_OUTPUT_UDP=$(iperf3 -c "$SERVER_IP" -u -b 100M 2>&1 | head -n -"$LINES_TO_OMIT" | tee /dev/tty)
+IPERF3_UDP_STATUS=$?
+
+if [ "$IPERF3_UDP_STATUS" -ne 0 ]; then
+    echo ""
+    echo "🛑 ERROR: The UDP test (Jitter/Packet Loss) failed."
+    echo ""
+    echo "$SEPARATOR"
+    echo ""
+    exit 1
+fi
+
+RESULT_UDP=$(echo "$FULL_OUTPUT_UDP" | grep 'receiver' | tail -n 1)
+
+JITTER=$(echo "$RESULT_UDP" | awk '{print $(NF-4)}')
+PACKET_LOSS=$(echo "$RESULT_UDP" | awk 'match($0, /\(([0-9.]+)%\)/, a) {print a[1]}')
+
+echo ""
+echo "$SEPARATOR"
+echo ""
+echo " # SUMMARY"
+echo ""
+echo "   UPLOAD........................${UPLOAD}"
+echo "   DOWNLOAD......................${DOWNLOAD}"
+echo "   PACKET LOSS (UDP).............${PACKET_LOSS} %"
+echo "   PING (Average Latency)........${PING_AVG} ms"
+echo "   JITTER (Latency Variation)....${JITTER} ms"
+echo ""
+echo "$SEPARATOR"
+echo ""
